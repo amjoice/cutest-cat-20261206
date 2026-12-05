@@ -1,57 +1,55 @@
 #!/usr/bin/env python3
-"""Cutest Cat Photo Contest entry.
+"""Entry program for the Cutest Cat Photo Contest.
 
-The picture is pre-rendered as entry.png (an AI-generated kitten
-portrait, generated at build time). This program uses only the Python
-standard library: it copies the pre-rendered image to the output
-directory, byte for byte, so every run writes identical output with
-no network and no third-party packages.
+At build time an AI image model produced the kitten portrait shipped
+beside this file as entry.png (960x960, inside the 1024px / 1 MiB gate).
+At run time there is nothing to compute: this script validates the
+shipped PNG and copies it to the output folder unchanged, using only
+the standard library and no network, so repeated runs are identical.
 
-Outside the grader container, MAKEFUN_OUTPUT_DIR stands in for /output:
+Local run:
     mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
 """
 
 import os
-import shutil
 import sys
+from pathlib import Path
 
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-GATE_MAX_BYTES = 1_048_576
+PNG_MAGIC = bytes((0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+PNG_END = b"IEND\xaeB`\x82"
+MAX_BYTES = 1024 * 1024
 
 
-def checked_source(here: str) -> str:
-    """Return the shipped picture path after verifying it is a whole PNG
-    inside the gate's byte cap, so a damaged checkout fails loudly here
-    instead of writing an invalid entry."""
-    src = os.path.join(here, "entry.png")
-    if not os.path.isfile(src):
-        raise FileNotFoundError(f"missing entry image: {src}")
-    with open(src, "rb") as fh:
-        head = fh.read(len(PNG_SIGNATURE))
-    if head != PNG_SIGNATURE:
-        raise ValueError("entry.png does not start with a PNG signature")
-    size = os.path.getsize(src)
-    if size > GATE_MAX_BYTES:
-        raise ValueError(f"entry.png is {size} bytes, over the 1 MiB gate")
-    return src
+def load_picture(folder: Path) -> bytes:
+    """Read the shipped portrait and refuse anything the gate would:
+    a missing file, a non-PNG header, a truncated tail, or a payload
+    over the byte cap. Failing here beats emitting an invalid entry."""
+    path = folder / "entry.png"
+    if not path.is_file():
+        raise SystemExit(f"entry image not found: {path}")
+    blob = path.read_bytes()
+    if not blob.startswith(PNG_MAGIC):
+        raise SystemExit("entry.png lacks the PNG magic header")
+    if not blob.endswith(PNG_END):
+        raise SystemExit("entry.png lacks the PNG IEND trailer")
+    if len(blob) > MAX_BYTES:
+        raise SystemExit(f"entry.png is {len(blob)} bytes, cap is {MAX_BYTES}")
+    return blob
 
 
 def main() -> int:
-    here = os.path.dirname(os.path.abspath(__file__))
-    try:
-        src = checked_source(here)
-    except (FileNotFoundError, ValueError) as exc:
-        print(str(exc), file=sys.stderr)
+    here = Path(__file__).resolve().parent
+    blob = load_picture(here)
+    target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "entry.png"
+    target.write_bytes(blob)
+    written = target.stat().st_size
+    if written != len(blob):
+        print(f"short write: {written} of {len(blob)} bytes", file=sys.stderr)
         return 1
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    dst = os.path.join(out_dir, "entry.png")
-    shutil.copyfile(src, dst)
-    if os.path.getsize(dst) != os.path.getsize(src):
-        print("copied image size mismatch", file=sys.stderr)
-        return 1
-    print("wrote", dst, os.path.getsize(dst), "bytes")
+    print(f"entry.png -> {target} ({written} bytes)")
     return 0
 
 
